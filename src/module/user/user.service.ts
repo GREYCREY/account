@@ -61,18 +61,11 @@ export class UserService {
       const user = await this.userRepository.findById(userId);
       if (!user) throw new NotFoundException('User not found');
 
-      const currentBalance = Number(user.balance || 0);
-      const numericAmount = Number(amount);
-
-      let newBalance = 0;
-
-      if (transactionType == TransactionType.DEPOSIT) {
-        newBalance = currentBalance + numericAmount;
-      }
-
-      if (transactionType == TransactionType.WITHDRAWL) {
-        newBalance = currentBalance - numericAmount;
-      }
+      const newBalance = this.calculateBalance(
+        Number(user.balance || 0),
+        Number(amount),
+        transactionType,
+      );
 
       if (newBalance < 0) {
         throw new ConflictException('Insufficient funds');
@@ -83,28 +76,31 @@ export class UserService {
         balance: newBalance.toString(),
       });
 
-      const data: EventBalanceChangedData = {
+      await this.publishBalance({
         transactionId,
         status: BalanceChangedStatus.COMPLETED,
         recipient,
         amount,
-      };
-
-      await this.kafkaService.produce({
-        eventName: EventNameEnum.BalanceChanged,
-        data,
       });
-    } catch (error: unknown) {
-      const data: EventBalanceChangedData = {
+    } catch {
+      await this.publishBalance({
         transactionId,
         status: BalanceChangedStatus.FAILED,
-      };
-
-      await this.kafkaService.produce({
-        eventName: EventNameEnum.BalanceChanged,
-        data,
       });
     }
+  }
+
+  private calculateBalance(current: number, amount: number, type: TransactionType) {
+    if (type == TransactionType.DEPOSIT) return current + amount;
+    if (type == TransactionType.WITHDRAWL) return current - amount;
+    return 0;
+  }
+
+  private async publishBalance(data: EventBalanceChangedData): Promise<void> {
+    await this.kafkaService.produce({
+      eventName: EventNameEnum.BalanceChanged,
+      data,
+    });
   }
 
   async verification({ login, password }: SignInDto): Promise<boolean> {
